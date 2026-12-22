@@ -1,0 +1,119 @@
+{
+  "date": "2026-12-22T22:41:03+05:30",
+  "commit": "fa85a94",
+  "go_version": "go1.27.5",
+  "os": "macOS 26.6.2 arm64",
+  "cpu": "Apple M4",
+  "disk": "APPLE SSD AP0256Z",
+  "note": "All nodes and clients ran in one process on one computer: no real network latency, and one shared disk.",
+  "load": [
+    {
+      "nodes": 1,
+      "clients": 1,
+      "max_batch": 64,
+      "transactions": 775,
+      "seconds": 3,
+      "tx_per_second": 258.3333333333333,
+      "p50_ms": 3.954,
+      "p95_ms": 4.849,
+      "p99_ms": 5.07,
+      "cpu_percent": 1.4243287834483298
+    },
+    {
+      "nodes": 1,
+      "clients": 16,
+      "max_batch": 64,
+      "transactions": 6022,
+      "seconds": 3,
+      "tx_per_second": 2007.3333333333333,
+      "p50_ms": 7.877,
+      "p95_ms": 11.33,
+      "p99_ms": 14.432,
+      "cpu_percent": 3.4618952360938233
+    },
+    {
+      "nodes": 1,
+      "clients": 64,
+      "max_batch": 64,
+      "transactions": 22526,
+      "seconds": 3,
+      "tx_per_second": 7508.666666666667,
+      "p50_ms": 8.255,
+      "p95_ms": 12.277,
+      "p99_ms": 15.164,
+      "cpu_percent": 10.989962264342564
+    },
+    {
+      "nodes": 3,
+      "clients": 1,
+      "max_batch": 64,
+      "transactions": 295,
+      "seconds": 3,
+      "tx_per_second": 98.33333333333333,
+      "p50_ms": 10.766,
+      "p95_ms": 14.061,
+      "p99_ms": 19.045,
+      "cpu_percent": 2.0962303248209153
+    },
+    {
+      "nodes": 3,
+      "clients": 16,
+      "max_batch": 64,
+      "transactions": 1132,
+      "seconds": 3,
+      "tx_per_second": 377.3333333333333,
+      "p50_ms": 43.009,
+      "p95_ms": 58.987,
+      "p99_ms": 64.907,
+      "cpu_percent": 2.484769231257978
+    },
+    {
+      "nodes": 3,
+      "clients": 64,
+      "max_batch": 64,
+      "transactions": 4027,
+      "seconds": 3,
+      "tx_per_second": 1342.3333333333333,
+      "p50_ms": 46.438,
+      "p95_ms": 61.646,
+      "p99_ms": 74.162,
+      "cpu_percent": 4.264416323093924
+    },
+    {
+      "nodes": 5,
+      "clients": 1,
+      "max_batch": 64,
+      "transactions": 250,
+      "seconds": 3,
+      "tx_per_second": 83.33333333333333,
+      "p50_ms": 11.869,
+      "p95_ms": 16.017,
+      "p99_ms": 18.998,
+      "cpu_percent": 3.0352515842428716
+    },
+    {
+      "nodes": 5,
+      "clients": 16,
+      "max_batch": 64,
+      "transactions": 927,
+      "seconds": 3,
+      "tx_per_second": 309,
+      "p50_ms": 51.646,
+      "p95_ms": 66.373,
+      "p99_ms": 75.882,
+      "cpu_percent": 2.963053415220108
+    },
+    {
+      "nodes": 5,
+      "clients": 64,
+      "max_batch": 64,
+      "transactions": 3318,
+      "seconds": 3,
+      "tx_per_second": 1106,
+      "p50_ms": 56.631,
+      "p95_ms": 77.629,
+      "p99_ms": 98.568,
+      "cpu_percent": 4.594663756313095
+    }
+  ]
+}

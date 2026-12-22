@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-22T22:41:47+05:30",
+  "commit": "fa85a94",
+  "go_version": "go1.27.5",
+  "os": "macOS 26.6.2 arm64",
+  "cpu": "Apple M4",
+  "disk": "APPLE SSD AP0256Z",
+  "note": "All nodes and clients ran in one process on one computer: no real network latency, and one shared disk.",
+  "load": [
+    {
+      "nodes": 5,
+      "clients": 64,
+      "max_batch": 1,
+      "transactions": 259,
+      "seconds": 3,
+      "tx_per_second": 86.33333333333333,
+      "p50_ms": 741.735,
+      "p95_ms": 786.768,
+      "p99_ms": 809.743,
+      "cpu_percent": 2.8635466840482664
+    }
+  ]
+}
