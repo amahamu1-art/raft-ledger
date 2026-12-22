@@ -1,30 +1,38 @@
 package raft
 
 import (
+	"encoding/json"
 	"errors"
 	"math/rand/v2"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"raft-ledger/internal/simdisk"
+	"raft-ledger/wal"
 )
 
 // recorder is a Transport and a Storage that remembers what a node did.
 type recorder struct {
 	state   State
+	log     []Entry
 	saveErr error
 	events  []string // "save" and "send", in order
 	sent    []Message
 }
 
-func (r *recorder) Load() State { return r.state }
+func (r *recorder) Load() (State, []Entry) { return r.state, slices.Clone(r.log) }
 
-func (r *recorder) Save(s State) error {
+func (r *recorder) Save(u Update) error {
 	r.events = append(r.events, "save")
 	if r.saveErr != nil {
 		return r.saveErr
 	}
-	r.state = s
+	r.state = u.State
+	if u.From != 0 {
+		r.log = append(r.log[:u.From-1:u.From-1], u.Entries...)
+	}
 	return nil
 }
 
@@ -41,6 +49,7 @@ func newTestNode(t *testing.T, r *recorder) (*Node, *fakeClock) {
 		ID: 1, Members: []int{1, 2, 3, 4, 5},
 		Storage: r, Transport: r, Clock: clock, Rand: rand.New(rand.NewPCG(1, 1)),
 		HeartbeatInterval: testHeartbeat, ElectionTimeout: testElection,
+		Apply: func(uint64, Entry) {},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -213,8 +222,10 @@ func TestSingleNodeElectsItself(t *testing.T) {
 }
 
 func TestInvalidConfig(t *testing.T) {
-	good := Config{ID: 1, Members: []int{1, 2, 3}, HeartbeatInterval: testHeartbeat, ElectionTimeout: testElection}
+	good := Config{ID: 1, Members: []int{1, 2, 3}, HeartbeatInterval: testHeartbeat, ElectionTimeout: testElection, Apply: func(uint64, Entry) {}}
 	for name, change := range map[string]func(*Config){
+		"":                    func(*Config) {}, // the only valid one
+		"no Apply":            func(c *Config) { c.Apply = nil },
 		"ID is not a member":  func(c *Config) { c.ID = 4 },
 		"ID is zero":          func(c *Config) { c.ID, c.Members = 0, []int{0, 1} },
 		"duplicate member":    func(c *Config) { c.Members = []int{1, 2, 2} },
@@ -226,8 +237,163 @@ func TestInvalidConfig(t *testing.T) {
 		r := &recorder{}
 		cfg.Storage, cfg.Transport, cfg.Clock = r, r, &fakeClock{}
 		cfg.Rand = rand.New(rand.NewPCG(1, 1))
-		if _, err := NewNode(cfg); err == nil {
-			t.Errorf("%s: accepted", name)
+		if _, err := NewNode(cfg); (err == nil) != (name == "") {
+			t.Errorf("%q: error = %v", name, err)
+		}
+	}
+}
+
+// entriesOf makes a log with these terms.
+func entriesOf(terms ...uint64) (log []Entry) {
+	for _, term := range terms {
+		log = append(log, Entry{Term: term, Command: []byte{byte(term)}})
+	}
+	return log
+}
+
+func TestFollowerAppendRules(t *testing.T) {
+	// The follower is in term 5 with the log 1 1 2 2 2.
+	tests := []struct {
+		name  string
+		m     Message
+		reply Message
+		log   []uint64
+	}{
+		{"new entry", Message{PrevLogIndex: 5, PrevLogTerm: 2, Entries: entriesOf(5)},
+			Message{Success: true, MatchIndex: 6}, []uint64{1, 1, 2, 2, 2, 5}},
+		{"log too short", Message{PrevLogIndex: 8, PrevLogTerm: 5, Entries: entriesOf(5)},
+			Message{ConflictIndex: 6}, []uint64{1, 1, 2, 2, 2}},
+		{"wrong previous term", Message{PrevLogIndex: 5, PrevLogTerm: 4, Entries: entriesOf(5)},
+			Message{ConflictTerm: 2, ConflictIndex: 3}, []uint64{1, 1, 2, 2, 2}},
+		{"replace the end", Message{PrevLogIndex: 3, PrevLogTerm: 2, Entries: entriesOf(4)},
+			Message{Success: true, MatchIndex: 4}, []uint64{1, 1, 2, 4}},
+		{"a late short message removes nothing", Message{PrevLogIndex: 1, PrevLogTerm: 1, Entries: entriesOf(1, 2)},
+			Message{Success: true, MatchIndex: 3}, []uint64{1, 1, 2, 2, 2}},
+		{"a heartbeat removes nothing", Message{PrevLogIndex: 2, PrevLogTerm: 1},
+			Message{Success: true, MatchIndex: 2}, []uint64{1, 1, 2, 2, 2}},
+		{"replace everything", Message{Entries: entriesOf(3)},
+			Message{Success: true, MatchIndex: 1}, []uint64{3}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &recorder{state: State{Term: 5}, log: entriesOf(1, 1, 2, 2, 2)}
+			n, _ := newTestNode(t, r)
+			tt.m.Type, tt.m.From, tt.m.Term = AppendEntries, 2, 5
+			mustStep(t, n, tt.m)
+			want := tt.reply
+			want.Type, want.From, want.To, want.Term, want.PrevLogIndex = AppendEntriesReply, 1, 2, 5, tt.m.PrevLogIndex
+			if len(r.sent) != 1 || !reflect.DeepEqual(r.sent[0], want) {
+				t.Errorf("reply = %+v, want %+v", r.sent, want)
+			}
+			if !reflect.DeepEqual(n.log, entriesOf(tt.log...)) || !reflect.DeepEqual(r.log, n.log) {
+				t.Errorf("log = %v, on disk %v, want terms %v", n.log, r.log, tt.log)
+			}
+		})
+	}
+}
+
+func TestFollowerCommitsOnlyWhatItCompared(t *testing.T) {
+	r := &recorder{state: State{Term: 5}, log: entriesOf(1, 1, 2, 2, 2)}
+	n, _ := newTestNode(t, r)
+	// The leader has committed 5 entries, but this message only shows that the
+	// first 2 are the same here.
+	mustStep(t, n, Message{Type: AppendEntries, From: 2, Term: 5, PrevLogIndex: 2, PrevLogTerm: 1, LeaderCommit: 5})
+	if n.commitIndex != 2 {
+		t.Errorf("commit index = %d, want 2", n.commitIndex)
+	}
+	// Replacing a committed entry means that something is badly broken.
+	err := n.Step(Message{Type: AppendEntries, From: 2, To: 1, Term: 5, Entries: entriesOf(4)})
+	if err == nil || n.log[0].Term != 1 {
+		t.Errorf("error = %v, log = %v; want a refusal", err, n.log)
+	}
+}
+
+func TestEntriesAreSavedBeforeConfirming(t *testing.T) {
+	r := &recorder{state: State{Term: 5}}
+	n, _ := newTestNode(t, r)
+	m := Message{Type: AppendEntries, From: 2, To: 1, Term: 5, Entries: entriesOf(5)}
+	mustStep(t, n, m)
+	if !slices.Equal(r.events, []string{"save", "send"}) {
+		t.Errorf("events = %v, want save then send", r.events)
+	}
+	r.saveErr = errors.New("disk is broken")
+	r.sent = nil
+	m.PrevLogIndex, m.PrevLogTerm = 1, 5
+	if err := n.Step(m); err == nil || len(r.sent) != 0 {
+		t.Errorf("error = %v and sent %v; want an error and silence", err, r.sent)
+	}
+}
+
+func TestPropose(t *testing.T) {
+	r := &recorder{}
+	n, clock := newTestNode(t, r)
+	if _, _, err := n.Propose([]byte("x")); !errors.Is(err, ErrNotLeader) {
+		t.Errorf("follower: error = %v, want ErrNotLeader", err)
+	}
+	campaign(t, n, clock)
+	for _, from := range []int{2, 3} {
+		mustStep(t, n, Message{Type: RequestVoteReply, From: from, Term: 1, Granted: true})
+	}
+	if _, _, err := n.Propose(nil); err == nil {
+		t.Error("an empty command was accepted, but it would look like a no-op")
+	}
+	if _, _, err := n.Propose(make([]byte, MaxCommandSize+1)); err == nil {
+		t.Error("an oversized command was accepted")
+	}
+	index, term, err := n.Propose([]byte("x"))
+	if index != 2 || term != 1 || err != nil { // index 1 is the no-op
+		t.Errorf("Propose = %d, %d, %v; want 2, 1, nil", index, term, err)
+	}
+	if n.commitIndex != 0 {
+		t.Errorf("commit index = %d before any peer answered", n.commitIndex)
+	}
+}
+
+func TestLargestUpdateFitsInOneRecord(t *testing.T) {
+	u := Update{State: State{Term: 1 << 63, VotedFor: 1 << 62}, From: 1 << 63}
+	for range maxMessageEntries {
+		u.Entries = append(u.Entries, Entry{Term: 1 << 63, Command: make([]byte, MaxCommandSize)})
+	}
+	data, err := json.Marshal(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) > wal.MaxRecordSize {
+		t.Errorf("largest update is %d bytes, limit is %d", len(data), wal.MaxRecordSize)
+	}
+}
+
+// Replace the end of the log and crash during every disk operation of it. The
+// log afterwards must be the old one or the new one, never a mix.
+func TestStorageCrashWhileReplacingEntries(t *testing.T) {
+	oldUpdate := Update{State: State{Term: 2}, From: 1, Entries: entriesOf(1, 1, 2, 2)}
+	newUpdate := Update{State: State{Term: 3, VotedFor: 2}, From: 3, Entries: entriesOf(3)}
+	for _, damage := range []simdisk.Damage{simdisk.LoseAll, simdisk.KeepHalf, simdisk.KeepEnd, simdisk.KeepAll} {
+		for op := 1; op <= 3; op++ { // write, sync, and no crash at all
+			disk := simdisk.New()
+			s, err := OpenFileStorage(disk, "data/raft")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Save(oldUpdate); err != nil {
+				t.Fatal(err)
+			}
+			disk.CrashAt(disk.Ops() + op)
+			saveErr := s.Save(newUpdate)
+			if (saveErr == nil) != (op == 3) {
+				t.Fatalf("operation %d: Save error = %v", op, saveErr)
+			}
+			disk.Restart(damage)
+			s, err = OpenFileStorage(disk, "data/raft")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, log := s.Load()
+			isOld := state == oldUpdate.State && reflect.DeepEqual(log, entriesOf(1, 1, 2, 2))
+			isNew := state == newUpdate.State && reflect.DeepEqual(log, entriesOf(1, 1, 3))
+			if !isNew && (!isOld || saveErr == nil) {
+				t.Errorf("operation %d: loaded %+v %v (Save error %v)", op, state, log, saveErr)
+			}
 		}
 	}
 }
@@ -240,13 +406,33 @@ func TestFileStorageSurvivesPowerCut(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := s.Load(); got != want {
+		if got, _ := s.Load(); got != want {
 			t.Fatalf("loaded %+v, want %+v", got, want)
 		}
 		want = State{Term: uint64(i + 1), VotedFor: i%3 + 1}
-		if err := s.Save(want); err != nil {
+		if err := s.Save(Update{State: want}); err != nil {
 			t.Fatal(err)
 		}
 		disk.Restart(simdisk.LoseAll)
+	}
+}
+
+// A message may still be waiting to go out when the sender's log changes.
+func TestSentMessageDoesNotChange(t *testing.T) {
+	r := &recorder{}
+	n, clock := newTestNode(t, r)
+	campaign(t, n, clock)
+	for _, from := range []int{2, 3} {
+		mustStep(t, n, Message{Type: RequestVoteReply, From: from, Term: 1, Granted: true})
+	}
+	r.sent = nil
+	if _, _, err := n.Propose([]byte("mine")); err != nil {
+		t.Fatal(err)
+	}
+	sent := r.sent[0]
+	// The leader of term 2 replaces both of this node's entries.
+	mustStep(t, n, Message{Type: AppendEntries, From: 2, Term: 2, Entries: entriesOf(2, 2)})
+	if len(sent.Entries) != 1 || string(sent.Entries[0].Command) != "mine" {
+		t.Errorf("the message now holds %+v", sent.Entries)
 	}
 }
