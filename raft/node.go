@@ -456,7 +456,10 @@ func (n *Node) sendEntries(peer int) {
 func (n *Node) handleAppendEntries(m Message) {
 	reply := Message{Type: AppendEntriesReply, To: m.From, PrevLogIndex: m.PrevLogIndex, ReadRound: m.ReadRound}
 	if m.Term < n.state.Term {
-		n.send(reply) // an old leader sees the current term and steps down
+		// An old leader sees the current term and steps down. The reply says
+		// nothing else: it carries this term, so repeating details of a message
+		// from an earlier term would make them look current.
+		n.send(Message{Type: AppendEntriesReply, To: m.From})
 		return
 	}
 	if n.role == Leader {

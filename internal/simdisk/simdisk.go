@@ -25,6 +25,7 @@ type Disk struct {
 	crashAt int // crash during this operation; 0 means never
 	crashed bool
 	syncErr error
+	lying   bool
 	syncs   int
 }
 
@@ -52,6 +53,14 @@ func (d *Disk) FailSyncs(err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.syncErr = err
+}
+
+// IgnoreSyncs makes every later Sync report success without saving anything. It
+// stands for a program that forgets to call fsync.
+func (d *Disk) IgnoreSyncs() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.lying = true
 }
 
 // Ops returns how many operations there have been, for use with CrashAt.
@@ -210,7 +219,9 @@ func (h *handle) Sync() error {
 	if h.disk.syncErr != nil {
 		return h.disk.syncErr
 	}
-	h.file.durable = append([]byte(nil), h.file.data...)
+	if !h.disk.lying {
+		h.file.durable = append([]byte(nil), h.file.data...)
+	}
 	return nil
 }
 

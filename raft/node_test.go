@@ -370,6 +370,20 @@ func TestRead(t *testing.T) {
 	}
 }
 
+// A leader counts its read rounds from 0 again after a restart. If a refusal of
+// a message from an earlier term repeated that message's round, the restarted
+// leader could take it for a confirmation in the new term, and answer a read
+// with old data. The simulator found this with seed 144.
+func TestRefusalOfOldTermConfirmsNothing(t *testing.T) {
+	r := &recorder{state: State{Term: 5}}
+	n, _ := newTestNode(t, r)
+	mustStep(t, n, Message{Type: AppendEntries, From: 2, Term: 4, PrevLogIndex: 3, ReadRound: 9})
+	want := Message{Type: AppendEntriesReply, From: 1, To: 2, Term: 5}
+	if len(r.sent) != 1 || !reflect.DeepEqual(r.sent[0], want) {
+		t.Errorf("reply = %+v, want only the current term: %+v", r.sent, want)
+	}
+}
+
 func TestPropose(t *testing.T) {
 	r := &recorder{}
 	n, clock := newTestNode(t, r)
