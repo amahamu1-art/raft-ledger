@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"raft-ledger/client"
@@ -50,6 +51,7 @@ type loadResult struct {
 	P50          float64 `json:"p50_ms"`
 	P95          float64 `json:"p95_ms"`
 	P99          float64 `json:"p99_ms"`
+	CPU          float64 `json:"cpu_percent"` // of all cores, for nodes and clients together
 }
 
 type failoverResult struct {
@@ -80,7 +82,7 @@ func main() {
 		}
 		r.Failover = &result
 	} else {
-		fmt.Println("| Nodes | Clients | Batch limit | tx/s | p50 ms | p95 ms | p99 ms |\n|---|---|---|---|---|---|---|")
+		fmt.Println("| Nodes | Clients | Batch limit | tx/s | p50 ms | p95 ms | p99 ms | CPU |\n|---|---|---|---|---|---|---|---|")
 		for _, n := range numbers(*nodes) {
 			for _, batch := range numbers(*batches) {
 				for _, c := range numbers(*clients) {
@@ -89,8 +91,8 @@ func main() {
 						log.Fatal(err)
 					}
 					r.Load = append(r.Load, result)
-					fmt.Printf("| %d | %d | %d | %.0f | %.1f | %.1f | %.1f |\n",
-						n, c, batch, result.PerSecond, result.P50, result.P95, result.P99)
+					fmt.Printf("| %d | %d | %d | %.0f | %.1f | %.1f | %.1f | %.0f%% |\n",
+						n, c, batch, result.PerSecond, result.P50, result.P95, result.P99, result.CPU)
 				}
 			}
 		}
@@ -169,6 +171,7 @@ func measureLoad(nodes, clients, batch int, duration time.Duration) (loadResult,
 	var latencies []time.Duration
 	var firstErr error
 	var wg sync.WaitGroup
+	started, cpuBefore := time.Now(), cpuTime()
 	for i := range clients {
 		wg.Go(func() {
 			var mine []time.Duration
@@ -192,6 +195,7 @@ func measureLoad(nodes, clients, batch int, duration time.Duration) (loadResult,
 		})
 	}
 	wg.Wait()
+	cpu := (cpuTime() - cpuBefore).Seconds() / time.Since(started).Seconds() / float64(runtime.NumCPU())
 	if firstErr != nil {
 		return loadResult{}, firstErr
 	}
@@ -204,6 +208,7 @@ func measureLoad(nodes, clients, batch int, duration time.Duration) (loadResult,
 		Transactions: len(latencies), Seconds: duration.Seconds(),
 		PerSecond: float64(len(latencies)) / duration.Seconds(),
 		P50:       ms(percentile(latencies, 50)), P95: ms(percentile(latencies, 95)), P99: ms(percentile(latencies, 99)),
+		CPU: cpu * 100,
 	}, nil
 }
 
@@ -262,6 +267,15 @@ func percentile(sorted []time.Duration, p int) time.Duration {
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
+// cpuTime returns the processor time this process has used on all cores.
+func cpuTime() time.Duration {
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		return 0
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
+}
+
 func environment() report {
 	r := report{
 		Date:      time.Now().Format(time.RFC3339),
@@ -276,7 +290,7 @@ func environment() report {
 	if runtime.GOOS == "darwin" {
 		r.OS = "macOS " + output("sw_vers", "-productVersion") + " " + runtime.GOARCH
 		r.CPU = output("sysctl", "-n", "machdep.cpu.brand_string")
-		r.Disk = field(output("diskutil", "info", "/"), "Device / Media Name:")
+		r.Disk = field(output("diskutil", "info", "disk0"), "Device / Media Name:")
 	} else {
 		cpu, _ := os.ReadFile("/proc/cpuinfo")
 		r.CPU = strings.TrimSpace(strings.TrimPrefix(field(string(cpu), "model name"), ":"))

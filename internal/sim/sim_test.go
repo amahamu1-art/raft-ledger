@@ -119,6 +119,21 @@ func TestFaults(t *testing.T) {
 	}
 }
 
+// Nodes crash and return many times a second, often in the middle of an
+// election. Little gets done, but nothing may go wrong.
+func TestCrashStorm(t *testing.T) {
+	for seed := range *seedsFlag {
+		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+			t.Parallel()
+			cfg := config(uint64(seed))
+			cfg.CrashStorm = true
+			if r, err := runAndCheck(cfg); err != nil || r.Crashes < 100 {
+				t.Errorf("seed %d: %d crashes, %v", seed, r.Crashes, err)
+			}
+		})
+	}
+}
+
 // Seeds that once found a bug.
 func TestRegressions(t *testing.T) {
 	for name, cfg := range map[string]Config{
@@ -156,7 +171,7 @@ func TestSameSeedSameRun(t *testing.T) {
 func TestBrokenRulesAreCaught(t *testing.T) {
 	for name, breakRule := range map[string]func(*Config){
 		"skip fsync":             func(c *Config) { c.SkipFsync = true },
-		"skip saving the vote":   func(c *Config) { c.SkipVoteSave = true },
+		"skip saving the vote":   func(c *Config) { c.SkipVoteSave, c.CrashStorm = true, true },
 		"read without ReadIndex": func(c *Config) { c.SkipReadIndex = true },
 	} {
 		t.Run(name, func(t *testing.T) {

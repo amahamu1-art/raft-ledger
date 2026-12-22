@@ -28,6 +28,10 @@ type Config struct {
 	Clients  int
 	Duration time.Duration // simulated time with faults
 
+	// CrashStorm also crashes a node every 70 milliseconds or so and restarts it
+	// at once. Nodes then often come back in the middle of an election.
+	CrashStorm bool
+
 	// These break a safety rule on purpose, to prove that the checks notice.
 	SkipFsync     bool // report data as saved without saving it
 	SkipVoteSave  bool // do not save the term and vote when they change alone
@@ -302,6 +306,17 @@ func (w *world) injectFault() {
 	w.after(time.Duration(50+w.rand.IntN(600))*time.Millisecond, w.injectFault)
 }
 
+func (w *world) storm() {
+	if w.closing {
+		return
+	}
+	if n := w.nodes[w.members[w.rand.IntN(len(w.members))]]; n.replica != nil {
+		w.crash(n)
+		w.start(n)
+	}
+	w.after(time.Duration(20+w.rand.IntN(100))*time.Millisecond, w.storm)
+}
+
 func (w *world) restartAll() {
 	for _, id := range w.members {
 		if n := w.nodes[id]; n.replica == nil {
@@ -348,6 +363,9 @@ func (w *world) run() error {
 		w.startClient(i)
 	}
 	w.injectFault()
+	if w.cfg.CrashStorm {
+		w.storm()
+	}
 	w.runUntil(w.cfg.Duration, func() bool { return false })
 
 	// Repair everything. The cluster must then recover by itself.
