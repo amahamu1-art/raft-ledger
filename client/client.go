@@ -27,8 +27,9 @@ type Client struct {
 	addrs []string
 	http  *http.Client
 
-	mu     sync.Mutex
-	target string // where the next request goes
+	mu      sync.Mutex
+	target  string // where the next request goes
+	suspect string // the last node that failed to answer
 }
 
 // New returns a client for the nodes at these addresses. It keeps up to
@@ -89,8 +90,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, reply any) e
 		if final {
 			return err
 		}
-		c.moveOn(target, leader)
-		if leader != "" {
+		if c.moveOn(target, leader) {
 			continue
 		}
 		select {
@@ -101,19 +101,28 @@ func (c *Client) do(ctx context.Context, method, path string, body, reply any) e
 	}
 }
 
-// moveOn picks the next target: the leader if known, else the next node. It does
-// nothing if another goroutine has already moved away from the failed one.
-func (c *Client) moveOn(failed, leader string) {
+// moveOn picks the next target after a node gave no final answer: the leader it
+// named, if any, or else the next node. It does nothing if another goroutine has
+// already moved away from that node.
+//
+// A named leader is not followed if it is the node that failed last. In a
+// partition, an old leader and its followers would otherwise send the client
+// back and forth between them, and it would never reach the working side.
+func (c *Client) moveOn(from, leader string) (followed bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.target != failed {
-		return
+	if c.target != from {
+		return false
 	}
-	if leader != "" {
+	if leader != "" && leader != c.suspect {
 		c.target = leader
-		return
+		return true
 	}
-	c.target = c.addrs[(slices.Index(c.addrs, failed)+1)%len(c.addrs)]
+	if leader == "" {
+		c.suspect = from
+	}
+	c.target = c.addrs[(slices.Index(c.addrs, from)+1)%len(c.addrs)]
+	return false
 }
 
 // attempt sends a request once. final means that trying again is pointless.
