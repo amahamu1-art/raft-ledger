@@ -13,6 +13,10 @@ import (
 	"raft-ledger/wal"
 )
 
+// maxBatch is the most writes that may share one fsync. It keeps a full batch of
+// the largest possible commands below wal.MaxRecordSize.
+const maxBatch = 128
+
 // ErrStopped means the store no longer accepts writes. A write that gets this
 // error may or may not have been saved. The client can find out by sending it
 // again with the same ID after a restart.
@@ -44,15 +48,17 @@ type request struct {
 
 // Store is a ledger backed by a write-ahead log. It is safe for concurrent use.
 //
-// One goroutine, run, does all the writing. For each write it validates,
-// appends to the log, fsyncs, applies the change in memory, and then replies.
-// Nothing else changes the ledger, so what was validated is still true when it
+// One goroutine, run, does all the writing. It takes every write that is
+// waiting, validates them, appends them to the log, fsyncs once, applies them
+// in memory, and then replies to all of them. This is called group commit: while
+// one fsync runs, new writes queue up and share the next one. Nothing else changes the ledger, so what was validated is still true when it
 // is applied.
 type Store struct {
 	mu     sync.RWMutex // run holds it to change ledger; readers hold it to read
 	ledger *ledger.Ledger
 	log    *wal.Log
 
+	maxBatch int
 	requests chan *request
 	quit     chan struct{} // closed by Close to stop run
 	quitOnce sync.Once
@@ -62,6 +68,16 @@ type Store struct {
 
 // Open rebuilds the ledger from the log at path and starts accepting writes.
 func Open(fs wal.FS, path string) (*Store, error) {
+	s, err := load(fs, path, maxBatch)
+	if err != nil {
+		return nil, err
+	}
+	go s.run()
+	return s, nil
+}
+
+// load does everything Open does except start the writer.
+func load(fs wal.FS, path string, maxBatch int) (*Store, error) {
 	log, records, err := wal.Open(fs, path)
 	if err != nil {
 		return nil, err
@@ -71,15 +87,14 @@ func Open(fs wal.FS, path string) (*Store, error) {
 		log.Close()
 		return nil, fmt.Errorf("replay %s: %w", path, err)
 	}
-	s := &Store{
+	return &Store{
 		ledger:   l,
 		log:      log,
+		maxBatch: maxBatch,
 		requests: make(chan *request),
 		quit:     make(chan struct{}),
 		stopped:  make(chan struct{}),
-	}
-	go s.run()
-	return s, nil
+	}, nil
 }
 
 // replay applies every logged command. Only commands that changed the ledger
@@ -136,12 +151,27 @@ func (s *Store) run() {
 		case <-s.quit:
 			return
 		case r := <-s.requests:
-			if err := s.write([]*request{r}); err != nil {
+			if err := s.write(s.gather(r)); err != nil {
 				s.err = err
 				return
 			}
 		}
 	}
+}
+
+// gather adds the requests that are waiting right now to the first one. It never
+// waits for more, so a lone client is not slowed down.
+func (s *Store) gather(first *request) []*request {
+	group := []*request{first}
+	for len(group) < s.maxBatch {
+		select {
+		case r := <-s.requests:
+			group = append(group, r)
+		default:
+			return group
+		}
+	}
+	return group
 }
 
 // write handles a group of requests with at most one fsync. An error means the

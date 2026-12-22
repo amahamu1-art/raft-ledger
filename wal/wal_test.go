@@ -157,3 +157,28 @@ func TestSecondOpenIsRefused(t *testing.T) {
 		t.Error("two logs were open on the same file")
 	}
 }
+
+// The process dies after writing but before its fsync. The next process still
+// sees the record, because the operating system has it in memory. Once Open has
+// returned a record, a later power cut must not lose it.
+func TestRecoveredRecordsAreMadeDurable(t *testing.T) {
+	_, data, _ := writeLog(t, 1)
+	disk := simdisk.New()
+	file, err := disk.Open("data/log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		_, records, err := wal.Open(disk, "data/log")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(records) != 1 {
+			t.Fatalf("got %d records, want 1", len(records))
+		}
+		disk.Restart(simdisk.LoseAll)
+	}
+}
