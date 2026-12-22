@@ -5,17 +5,16 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"sync"
 
 	"raft-ledger/ledger"
+	"raft-ledger/store"
 )
 
 const maxBodyBytes = 64 << 10
 
-// server turns HTTP requests into ledger calls.
+// server turns HTTP requests into store calls.
 type server struct {
-	mu     sync.Mutex // guards ledger
-	ledger *ledger.Ledger
+	store *store.Store
 }
 
 func (s *server) handler() http.Handler {
@@ -32,9 +31,7 @@ func (s *server) createAccount(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &a) {
 		return
 	}
-	s.mu.Lock()
-	replayed, err := s.ledger.CreateAccount(a)
-	s.mu.Unlock()
+	replayed, err := s.store.CreateAccount(a)
 	writeResult(w, a.ID, replayed, err)
 }
 
@@ -43,16 +40,12 @@ func (s *server) postTransaction(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &tx) {
 		return
 	}
-	s.mu.Lock()
-	replayed, err := s.ledger.Post(tx)
-	s.mu.Unlock()
+	replayed, err := s.store.Post(tx)
 	writeResult(w, tx.ID, replayed, err)
 }
 
 func (s *server) getAccount(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	a, balance, err := s.ledger.Balance(r.PathValue("id"))
-	s.mu.Unlock()
+	a, balance, err := s.store.Balance(r.PathValue("id"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -64,10 +57,8 @@ func (s *server) getAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) check(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	err := s.ledger.Check()
-	accounts, transactions := s.ledger.Counts()
-	s.mu.Unlock()
+	err := s.store.Check()
+	accounts, transactions := s.store.Counts()
 	if err != nil {
 		writeError(w, err)
 		return
@@ -116,6 +107,8 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusConflict
 	case errors.Is(err, ledger.ErrInsufficientFunds):
 		status = http.StatusUnprocessableEntity
+	case errors.Is(err, store.ErrStopped):
+		status = http.StatusServiceUnavailable
 	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }

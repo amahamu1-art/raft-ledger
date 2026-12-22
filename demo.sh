@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shows a deposit, a payment, a retry and a refused overdraft.
+# Shows a deposit, a payment, a retry, a refused overdraft, and a crash.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -18,7 +18,7 @@ stop() {
 trap 'stop; rm -rf "$work"' EXIT
 
 start() {
-  "$work/ledgerd" -addr "127.0.0.1:$port" 2>>"$work/log" &
+  "$work/ledgerd" -addr "127.0.0.1:$port" -data "$work/data" 2>>"$work/log" &
   pid=$!
   for _ in $(seq 100); do
     if ! kill -0 "$pid" 2>/dev/null; then break; fi
@@ -65,4 +65,13 @@ say "Balances"
 get /accounts/bank; get /accounts/alice; get /accounts/bob
 
 say "Check the balances against the journal"
+get /check
+
+say "Kill the server with SIGKILL, start it again, and look at the balances"
+stop
+start
+get /accounts/bank; get /accounts/alice; get /accounts/bob
+
+say "The retry is still recognised after the crash"
+pay payment-1 alice bob 300
 get /check

@@ -163,3 +163,32 @@ func TestCheckFindsWrongBalance(t *testing.T) {
 		t.Error("Check missed an invented unit of money")
 	}
 }
+
+func TestBatch(t *testing.T) {
+	l := newTestLedger(t)
+	b := l.Begin()
+	if _, err := b.CreateAccount(Account{ID: "carol"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Post(transfer("t1", "alice", "carol", 70)); err != nil {
+		t.Fatal(err)
+	}
+	// The batch sees its own changes: alice has 30 left and t1 is taken.
+	if _, err := b.Post(transfer("t2", "alice", "bob", 31)); !errors.Is(err, ErrInsufficientFunds) {
+		t.Errorf("error = %v, want ErrInsufficientFunds", err)
+	}
+	if replayed, err := b.Post(transfer("t1", "alice", "carol", 70)); err != nil || !replayed {
+		t.Errorf("Post = %v, %v; want a replay", replayed, err)
+	}
+	// The ledger sees nothing until Commit.
+	wantBalance(t, l, "alice", 100)
+	if _, _, err := l.Balance("carol"); !errors.Is(err, ErrUnknownAccount) {
+		t.Errorf("error = %v, want ErrUnknownAccount", err)
+	}
+	b.Commit()
+	wantBalance(t, l, "alice", 30)
+	wantBalance(t, l, "carol", 70)
+	if err := l.Check(); err != nil {
+		t.Error(err)
+	}
+}

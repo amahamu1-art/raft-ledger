@@ -6,7 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"raft-ledger/ledger"
+	"raft-ledger/internal/simdisk"
+	"raft-ledger/store"
 )
 
 func TestHTTP(t *testing.T) {
@@ -41,5 +42,10 @@ func TestHTTP(t *testing.T) {
 }
 
 func newTestHandler(t *testing.T) http.Handler {
-	return (&server{ledger: ledger.New()}).handler()
+	s, err := store.Open(simdisk.New(), "data/log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return (&server{store: s}).handler()
 }
