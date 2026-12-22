@@ -32,6 +32,7 @@ type Disk struct {
 type file struct {
 	data       []byte // what a running program sees
 	durable    []byte // what is certain to survive a crash
+	rewritten  bool   // whether data no longer starts with durable
 	nameSynced bool   // whether the directory entry would survive too
 }
 
@@ -120,6 +121,7 @@ func (d *Disk) Restart(damage Damage) {
 		}
 		f.data = survived
 		f.durable = append([]byte(nil), survived...)
+		f.rewritten = false
 	}
 	d.crashed, d.crashAt = false, 0
 }
@@ -206,6 +208,9 @@ func (h *handle) Truncate(size int64) error {
 		return err
 	}
 	h.file.data = h.file.data[:size]
+	if int(size) < len(h.file.durable) {
+		h.file.rewritten = true
+	}
 	return nil
 }
 
@@ -220,7 +225,11 @@ func (h *handle) Sync() error {
 		return h.disk.syncErr
 	}
 	if !h.disk.lying {
-		h.file.durable = append([]byte(nil), h.file.data...)
+		if h.file.rewritten {
+			h.file.durable, h.file.rewritten = nil, false
+		}
+		// Copy only what is new, so that a long log does not slow down each sync.
+		h.file.durable = append(h.file.durable, h.file.data[len(h.file.durable):]...)
 	}
 	return nil
 }

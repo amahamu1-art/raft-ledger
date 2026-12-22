@@ -105,6 +105,11 @@ type world struct {
 	dupRate  float64
 	slowRate float64
 
+	// If set, clients keep using the node that answered last. Otherwise they
+	// pick a random node every time, which tests more.
+	sticky bool
+	target *node
+
 	leaders map[uint64]int // term -> leader
 	ops     []*operation
 	running int // clients still at work
@@ -173,7 +178,7 @@ func (w *world) trace(format string, args ...any) {
 func (w *world) runUntil(limit time.Duration, condition func() bool) bool {
 	end := w.now.Add(limit)
 	for w.failure == nil && !condition() {
-		if w.queue[0].at.After(end) { // never empty: a node or fault timer is always set
+		if len(w.queue) == 0 || w.queue[0].at.After(end) {
 			w.now = end
 			return false
 		}
@@ -238,14 +243,19 @@ func (w *world) act(n *node, f func(*replica.Replica) error) {
 	}
 }
 
-// crash is a power cut: memory is gone, and so is whatever was not fsynced.
-func (w *world) crash(n *node) {
+// powerCut stops a node. Its memory is gone, and so is whatever it had not
+// fsynced.
+func (w *world) powerCut(n *node) {
 	damages := []simdisk.Damage{simdisk.LoseAll, simdisk.KeepHalf, simdisk.KeepEnd, simdisk.KeepAll}
 	n.disk.Restart(damages[w.rand.IntN(len(damages))])
 	n.replica = nil
 	w.report.Crashes++
 	w.trace("crash %d", n.id)
+}
 
+// crash is a power cut after which the node may come back by itself.
+func (w *world) crash(n *node) {
+	w.powerCut(n)
 	// Half the time something restarts the node almost at once, as a process
 	// supervisor would. This matters: a node that forgot its vote does harm
 	// only if it is back before that election is over.
@@ -325,9 +335,8 @@ func (w *world) restartAll() {
 	}
 }
 
-// Run does one run and checks it. An error is a violation of what the ledger
-// promises, or a cluster that did not recover.
-func Run(cfg Config) (Report, error) {
+// newWorld starts all nodes. No simulated time has passed yet.
+func newWorld(cfg Config) *world {
 	w := &world{
 		cfg: cfg, rand: rand.New(rand.NewPCG(cfg.Seed, 0)), now: time.Unix(0, 0),
 		nodes: make(map[int]*node), blocked: make(map[[2]int]bool), leaders: make(map[uint64]int),
@@ -339,6 +348,13 @@ func Run(cfg Config) (Report, error) {
 		w.nodes[id] = &node{id: id, disk: simdisk.New()}
 		w.start(w.nodes[id])
 	}
+	return w
+}
+
+// Run does one run and checks it. An error is a violation of what the ledger
+// promises, or a cluster that did not recover.
+func Run(cfg Config) (Report, error) {
+	w := newWorld(cfg)
 	err := w.run()
 	w.report.Leaders = len(w.leaders)
 	w.report.history = w.ops

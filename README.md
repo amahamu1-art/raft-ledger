@@ -33,6 +33,16 @@ go test -race ./...
 
 A debit lowers a balance and a credit raises it. Amounts are whole numbers of the smallest unit. New writes return 201 and exact retries return 200 with `"replayed":true`. Followers redirect to the leader, so use `curl -L`. After a timeout or a 503, send the same request again with the same ID.
 
+## Browser demo
+
+`web/` is a static website with the same dashboard. The page runs the same `raft`, `replica`, `ledger` and `wal` code, compiled to WebAssembly, on the simulated network and disk from the fault-injection tests. It needs no server. It shows how the cluster behaves, not how fast it is.
+
+```bash
+./build-web.sh serve     # build it and open http://127.0.0.1:8081
+```
+
+The built files are committed, so a host such as Vercel only has to serve them. Run `./build-web.sh` again after changing the Go code or the page.
+
 ## Architecture
 
 ```mermaid
@@ -65,7 +75,7 @@ flowchart LR
 | `replica` | Applies committed commands to the ledger and answers whoever is waiting |
 | `server`, `client` | HTTP between clients and nodes, and between nodes |
 | `internal/sim` | Whole clusters on a simulated clock, network and disk |
-| `cmd/...` | `ledgerd` is one node, `cluster` the dashboard, `bench` the benchmarks |
+| `cmd/...` | `ledgerd` is one node, `cluster` the dashboard, `webdemo` its browser version, `bench` the benchmarks |
 
 What happens to a payment:
 

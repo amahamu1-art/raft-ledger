@@ -52,6 +52,11 @@ func (w *world) setUp(done func()) {
 		commands = append(commands,
 			replica.Command{CreateAccount: &ledger.Account{ID: accountName(i)}}, replica.Command{Post: &tx})
 	}
+	w.writeAll(commands, done)
+}
+
+// writeAll runs commands one after another. None may be refused.
+func (w *world) writeAll(commands []replica.Command, done func()) {
 	var next func()
 	next = func() {
 		if len(commands) == 0 {
@@ -137,10 +142,14 @@ func (w *world) attempts(try func(n *node, answer func(final bool, finish func(t
 	var attempt func()
 	attempt = func() {
 		answered := false
-		n := w.nodes[w.members[w.rand.IntN(len(w.members))]]
+		n := w.target
+		if n == nil {
+			n = w.nodes[w.members[w.rand.IntN(len(w.members))]]
+		}
 		w.after(attemptTimeout, func() {
 			if !answered {
 				answered, timedOut = true, true
+				w.target = nil
 				attempt()
 			}
 		})
@@ -151,8 +160,12 @@ func (w *world) attempts(try func(n *node, answer func(final bool, finish func(t
 				}
 				answered = true
 				if final {
+					if w.sticky {
+						w.target = n
+					}
 					finish(timedOut)
 				} else {
+					w.target = nil
 					w.after(20*time.Millisecond, attempt)
 				}
 			})

@@ -63,15 +63,15 @@ func run(port int, dataDir string) error {
 	defer cluster.Stop()
 
 	d := newDashboard(cluster)
-	go d.watch(ctx)
+	go watch(ctx, d)
 	go func() {
-		if err := generateLoad(ctx, cluster, d.countTransfer); err != nil && ctx.Err() == nil {
+		if err := generateLoad(ctx, cluster, d.CountTransfer); err != nil && ctx.Err() == nil {
 			log.Printf("load generator: %v", err)
 		}
 	}()
 	log.Printf("dashboard: http://%s", listener.Addr())
 	failed := make(chan error, 1)
-	go func() { failed <- http.Serve(listener, d.handler()) }()
+	go func() { failed <- http.Serve(listener, handler(d)) }()
 	select {
 	case err := <-failed:
 		return err

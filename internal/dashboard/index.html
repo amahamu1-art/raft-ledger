@@ -70,6 +70,9 @@
   table { font-size: 13px; border-collapse: collapse; margin-top: 8px; }
   td, th { text-align: right; padding: 2px 16px 2px 0; font-weight: normal; }
 
+  .browser-only { display: none; max-width: 70ch; }
+  [data-mode="browser"] .browser-only { display: block; }
+
   @media (max-width: 900px) {
     #nodes { grid-template-columns: repeat(2, 1fr); }
     #summary, #bottom { grid-template-columns: 1fr; }
@@ -82,6 +85,7 @@
   <div>
     <h1>raft-ledger</h1>
     <p class="muted">Five copies of one ledger. Break some of them and watch the total.</p>
+    <p class="muted browser-only">This runs entirely in your browser. The Raft and ledger code is the real Go program, compiled to WebAssembly. The network and the disks are simulated.</p>
   </div>
   <p id="connection" class="muted" role="status">Connecting…</p>
 </header>
@@ -162,11 +166,56 @@ function element(name, className, ...children) {
   return node;
 }
 
+// The page works in two ways. cmd/cluster serves it for a real cluster. The
+// website version runs a simulated cluster in the page itself.
+const serverBackend = {
+  async act(path) {
+    const response = await fetch(path, { method: "POST" });
+    if (!response.ok) throw new Error(await response.text());
+  },
+  start() {
+    const source = new EventSource("/events");
+    source.onmessage = message => show(JSON.parse(message.data));
+    source.onerror = () => { $("connection").textContent = "Lost the connection. Is the program still running?"; };
+  },
+};
+const browserBackend = {
+  async act(path) {
+    const error = raftDemo.act(path);
+    if (error) throw new Error(error);
+    show(JSON.parse(raftDemo.snapshot()));
+  },
+  async start() {
+    try {
+      const go = new Go();
+      const response = await fetch("demo.wasm");
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), go.importObject);
+      go.run(instance); // sets raftDemo, then waits
+    } catch (error) {
+      $("connection").textContent = "The demo could not start: " + error.message;
+      return;
+    }
+    let before = performance.now();
+    const timer = setInterval(() => {
+      // In a hidden tab the timer slows down. Then the cluster just runs slower.
+      const now = performance.now(), passed = Math.min(now - before, 250);
+      before = now;
+      const problem = raftDemo.advance(passed);
+      show(JSON.parse(raftDemo.snapshot()));
+      if (problem) {
+        clearInterval(timer);
+        $("connection").textContent = problem;
+      }
+    }, 100);
+  },
+};
+const backend = document.documentElement.dataset.mode === "browser" ? browserBackend : serverBackend;
+
 async function act(path) {
   $("error").textContent = "";
   try {
-    const response = await fetch(path, { method: "POST" });
-    if (!response.ok) throw new Error(await response.text());
+    await backend.act(path);
   } catch (error) {
     $("error").textContent = "That did not work: " + error.message;
   }
@@ -306,15 +355,13 @@ function showTip(points) {
 $("svg").onpointermove = e => { hover = e.offsetX; if (last) showChart(last); };
 $("svg").onpointerleave = () => { hover = null; if (last) showChart(last); };
 
-const source = new EventSource("/events");
-source.onmessage = message => {
-  const s = JSON.parse(message.data);
+function show(s) {
   if (!s.nodes) return;
   last = s;
   $("connection").textContent = "Live";
   showSummary(s); showNodes(s); showEvents(s); showChart(s);
-};
-source.onerror = () => { $("connection").textContent = "Lost the connection. Is the program still running?"; };
+}
+backend.start();
 </script>
 </body>
 </html>
