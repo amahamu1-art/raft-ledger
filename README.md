@@ -1,12 +1,12 @@
 # raft-ledger
 
-A double-entry ledger in Go that must never lose or invent money. The goal is a 5-node cluster using a hand-written Raft implementation. Today it is a single server that survives crashes.
+A double-entry ledger in Go that must never lose or invent money. The goal is a 5-node cluster using a hand-written Raft implementation. Today it is a single server that survives crashes, plus a tested leader election that the server does not use yet.
 
 ## Progress
 
 - [x] 1. Single-server ledger
 - [x] 2. Write-ahead log and crash recovery
-- [ ] 3a. Raft leader election
+- [x] 3a. Raft leader election
 - [ ] 3b. Raft log replication and persistence
 - [ ] 3c. Ledger on top of Raft
 - [ ] 4. Fault injection and benchmarks
@@ -42,11 +42,22 @@ A debit lowers a balance and a credit raises it. Amounts are whole numbers of th
 | `ledger` | Accounting rules. In memory, deterministic, no I/O |
 | `wal` | Append-only file of checksummed records |
 | `store` | Joins the two and does group commit |
+| `raft` | Leader election. Not connected to the server until 3c |
 | `internal/simdisk` | Simulated disk for tests; forgets data that was not fsynced |
 
 **Torn write or corruption?** Each record is fsynced before the next is written. So damage at the very end of the log is an unfinished write and is removed. Damage with a valid record after it means stored data has changed, and the server refuses to start. This is also why a group is one record: with several records per fsync, a power cut could save the second and lose the first, which would look like corruption.
 
 **If fsync fails**, the server exits. It does not retry, because a second fsync can report success after the data was already dropped.
+
+## Leader election
+
+A node acts only when it gets a message (`Step`) or time passes (`Tick`). It runs on one goroutine and has no locks. Outgoing messages wait in an outbox until the end of the call. If the term or vote changed, it is fsynced first, so a node can never send a vote that it might forget in a crash.
+
+The tests run whole clusters of 3 and 5 nodes on a simulated clock, network and disk. On every message they check that no term has two leaders and that no node votes for two candidates in one term. Each run is decided by its seed, so a failure can be replayed:
+
+```bash
+go test ./raft -run 'TestRandomFaults/nodes=5/seed=7$' -v
+```
 
 ## Group commit
 

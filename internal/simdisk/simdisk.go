@@ -54,6 +54,13 @@ func (d *Disk) FailSyncs(err error) {
 	d.syncErr = err
 }
 
+// Ops returns how many operations there have been, for use with CrashAt.
+func (d *Disk) Ops() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.ops
+}
+
 // Syncs returns how many times Sync was called on a file.
 func (d *Disk) Syncs() int {
 	d.mu.Lock()
