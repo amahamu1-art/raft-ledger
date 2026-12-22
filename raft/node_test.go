@@ -324,6 +324,52 @@ func TestEntriesAreSavedBeforeConfirming(t *testing.T) {
 	}
 }
 
+func TestRead(t *testing.T) {
+	r := &recorder{}
+	n, clock := newTestNode(t, r)
+	if err := n.Read(func(bool) { t.Error("done was called") }); !errors.Is(err, ErrNotLeader) {
+		t.Errorf("follower: error = %v, want ErrNotLeader", err)
+	}
+	campaign(t, n, clock)
+	for _, from := range []int{2, 3} {
+		mustStep(t, n, Message{Type: RequestVoteReply, From: from, Term: 1, Granted: true})
+	}
+	var results []bool
+	read := func() {
+		t.Helper()
+		if err := n.Read(func(ok bool) { results = append(results, ok) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	confirm := func(from int, match, round uint64) {
+		mustStep(t, n, Message{Type: AppendEntriesReply, From: from, Term: 1, Success: true, MatchIndex: match, ReadRound: round})
+	}
+
+	read() // round 1
+	confirm(2, 0, 1)
+	confirm(3, 0, 1)
+	if len(results) != 0 {
+		t.Fatal("answered before this term's no-op was committed")
+	}
+	confirm(2, 1, 1)
+	confirm(3, 1, 1)
+	if !slices.Equal(results, []bool{true}) {
+		t.Fatalf("results = %v, want one success", results)
+	}
+
+	read() // round 2
+	confirm(2, 1, 2)
+	confirm(2, 1, 2) // the same peer again
+	confirm(3, 1, 1) // sent before this read began
+	if len(results) != 1 {
+		t.Fatal("answered without a majority for this round")
+	}
+	mustStep(t, n, Message{Type: RequestVote, From: 4, Term: 2})
+	if !slices.Equal(results, []bool{true, false}) {
+		t.Errorf("results = %v, want a failure after losing leadership", results)
+	}
+}
+
 func TestPropose(t *testing.T) {
 	r := &recorder{}
 	n, clock := newTestNode(t, r)

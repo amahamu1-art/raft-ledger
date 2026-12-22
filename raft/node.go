@@ -55,6 +55,10 @@ type Message struct {
 	Entries      []Entry
 	LeaderCommit uint64
 
+	// AppendEntries: counts up with every Read, and the reply repeats it. It
+	// proves that the peer still followed this leader after the Read began.
+	ReadRound uint64
+
 	// AppendEntriesReply. On success the follower's log matches the leader's up
 	// to MatchIndex. Otherwise ConflictTerm is the term of the follower's entry
 	// at PrevLogIndex and ConflictIndex is its first entry of that term. If its
@@ -76,6 +80,7 @@ type Entry struct {
 // wal.MaxRecordSize.
 const (
 	MaxCommandSize    = 128 << 10
+	MaxProposal       = 64 // commands in one Propose
 	maxMessageEntries = 64
 )
 
@@ -142,6 +147,12 @@ type Node struct {
 	nextIndex  map[int]uint64 // the next entry to send; a guess
 	matchIndex map[int]uint64 // entries known to be on the peer's disk; a fact
 
+	// Leader only, for reads.
+	termStart uint64         // the index of this term's no-op
+	readRound uint64         // the number of the latest Read
+	ackRound  map[int]uint64 // the latest round each peer has confirmed
+	reads     []pendingRead  // oldest first
+
 	outbox []Message
 	err    error // set once storage has failed; the node does nothing after that
 }
@@ -172,6 +183,13 @@ func NewNode(cfg Config) (*Node, error) {
 	return n, nil
 }
 
+// pendingRead is a Read that waits for a majority to confirm this leader.
+type pendingRead struct {
+	round uint64
+	index uint64 // what must be applied before the read may be answered
+	done  func(ok bool)
+}
+
 // Status is a snapshot of a node.
 type Status struct {
 	ID     int
@@ -193,27 +211,64 @@ func (n *Node) Status() Status {
 	}
 }
 
-// Propose adds a command to the log if this node is the leader. The command is
-// not committed yet, and may never be. It is committed once Apply receives an
-// entry with this index and this term. If the entry at this index has another
-// term, the command was lost.
+// Propose adds commands to the log if this node is the leader. They get
+// consecutive indexes, starting at the one returned, and share one fsync. They
+// are not committed yet, and may never be. A command is committed once Apply
+// receives an entry with its index and this term. If the entry at that index has
+// another term, the command was lost.
 //
 // After ErrNotLeader the node is still fine. Other errors are as for Tick.
-func (n *Node) Propose(command []byte) (index, term uint64, err error) {
+func (n *Node) Propose(commands ...[]byte) (index, term uint64, err error) {
 	if n.err != nil {
 		return 0, 0, n.err
 	}
 	if n.role != Leader {
 		return 0, 0, ErrNotLeader
 	}
-	if len(command) == 0 || len(command) > MaxCommandSize {
-		return 0, 0, fmt.Errorf("command of %d bytes: size must be 1 to %d", len(command), MaxCommandSize)
+	if len(commands) == 0 || len(commands) > MaxProposal {
+		return 0, 0, fmt.Errorf("%d commands: must be 1 to %d", len(commands), MaxProposal)
+	}
+	var entries []Entry
+	for _, command := range commands {
+		if len(command) == 0 || len(command) > MaxCommandSize {
+			return 0, 0, fmt.Errorf("command of %d bytes: size must be 1 to %d", len(command), MaxCommandSize)
+		}
+		entries = append(entries, Entry{Term: n.state.Term, Command: slices.Clone(command)})
 	}
 	index, _ = n.lastLog()
 	index++
-	n.replaceLog(index, []Entry{{Term: n.state.Term, Command: slices.Clone(command)}})
+	n.replaceLog(index, entries)
 	n.sendEntriesToAll()
 	return index, n.state.Term, n.flush()
+}
+
+// Read asks whether it is safe to answer a read from what has been applied. It
+// calls done(true) at a moment when that is so, or done(false) if this node
+// stops being the leader first. done must not call the node.
+//
+// A leader cannot simply answer from memory. It may have been replaced without
+// knowing it, and then its answer could be out of date. So it notes what is
+// committed now and waits until a majority confirms that it is still the leader.
+// This is the ReadIndex method (section 8 of the paper).
+//
+// If Read returns an error, done is never called. Errors are as for Propose.
+func (n *Node) Read(done func(ok bool)) error {
+	if n.err != nil {
+		return n.err
+	}
+	if n.role != Leader {
+		return ErrNotLeader
+	}
+	n.readRound++
+	n.reads = append(n.reads, pendingRead{
+		round: n.readRound,
+		// A new leader does not know yet what is committed. Once its own no-op
+		// is, everything before that is too.
+		index: max(n.commitIndex, n.termStart),
+		done:  done,
+	})
+	n.sendEntriesToAll()
+	return n.flush()
 }
 
 // Tick lets the node act on the passing of time. Call it often compared with
@@ -267,6 +322,10 @@ func (n *Node) becomeFollower(term uint64) {
 		// keep theirs: hearing of a new term is not the same as hearing from a
 		// leader.
 		n.resetElectionTimer()
+		for _, r := range n.reads {
+			r.done(false)
+		}
+		n.reads = nil
 	}
 	n.state = State{Term: term}
 	n.role = Follower
@@ -358,13 +417,15 @@ func (n *Node) becomeLeaderIfElected() {
 	lastIndex, _ := n.lastLog()
 	n.nextIndex = make(map[int]uint64)
 	n.matchIndex = make(map[int]uint64)
+	n.ackRound = make(map[int]uint64)
 	for _, peer := range n.peers {
 		n.nextIndex[peer] = lastIndex + 1
 	}
 	// A leader may only count copies of entries from its own term (see
 	// advanceCommit). Without this no-op, older entries would stay uncommitted
 	// until the next client command.
-	n.replaceLog(lastIndex+1, []Entry{{Term: n.state.Term}})
+	n.termStart = lastIndex + 1
+	n.replaceLog(n.termStart, []Entry{{Term: n.state.Term}})
 	n.sendEntriesToAll() // at once, so that nobody else starts an election
 }
 
@@ -385,6 +446,7 @@ func (n *Node) sendEntries(peer int) {
 		// Copied, because this node may change its log while the message travels.
 		Entries:      slices.Clone(n.log[prev : int(prev)+count]),
 		LeaderCommit: n.commitIndex,
+		ReadRound:    n.readRound,
 	})
 	// Assume that it arrives, so the next message does not repeat these entries.
 	// If it was lost, the peer refuses the next message and nextIndex goes back.
@@ -392,7 +454,7 @@ func (n *Node) sendEntries(peer int) {
 }
 
 func (n *Node) handleAppendEntries(m Message) {
-	reply := Message{Type: AppendEntriesReply, To: m.From, PrevLogIndex: m.PrevLogIndex}
+	reply := Message{Type: AppendEntriesReply, To: m.From, PrevLogIndex: m.PrevLogIndex, ReadRound: m.ReadRound}
 	if m.Term < n.state.Term {
 		n.send(reply) // an old leader sees the current term and steps down
 		return
@@ -454,6 +516,7 @@ func (n *Node) handleAppendEntriesReply(m Message) {
 		return
 	}
 	peer := m.From
+	n.ackRound[peer] = max(n.ackRound[peer], m.ReadRound) // even a refusal counts
 	lastIndex, _ := n.lastLog()
 	if m.Success {
 		// Replies can arrive out of order, so never go backwards. flush will
@@ -494,13 +557,7 @@ func (n *Node) handleAppendEntriesReply(m Message) {
 func (n *Node) advanceCommit() {
 	lastIndex, _ := n.lastLog()
 	for index := lastIndex; index > n.commitIndex && n.termAt(index) == n.state.Term; index-- {
-		copies := 1
-		for _, peer := range n.peers {
-			if n.matchIndex[peer] >= index {
-				copies++
-			}
-		}
-		if copies > len(n.cfg.Members)/2 {
+		if n.majorityHas(n.matchIndex, index) {
 			n.commitIndex = index
 			return
 		}
@@ -519,13 +576,36 @@ func (n *Node) send(m Message) {
 	n.outbox = append(n.outbox, m)
 }
 
-// flush ends every Step, Tick and Propose. The order matters:
+// majorityHas reports whether this node and enough peers have reached a value.
+func (n *Node) majorityHas(reached map[int]uint64, value uint64) bool {
+	count := 1 // this node
+	for _, peer := range n.peers {
+		if reached[peer] >= value {
+			count++
+		}
+	}
+	return count > len(n.cfg.Members)/2
+}
+
+// finishReads answers the reads that have been confirmed.
+func (n *Node) finishReads() {
+	for len(n.reads) > 0 {
+		r := n.reads[0]
+		if n.lastApplied < r.index || !n.majorityHas(n.ackRound, r.round) {
+			return
+		}
+		n.reads = n.reads[1:]
+		r.done(true)
+	}
+}
+
+// flush ends every Step, Tick, Propose and Read. The order matters:
 //
 //  1. Save the term, vote and log if they changed.
 //  2. If this node leads, see what is committed. Its own copy counts only now.
 //  3. Send the queued messages. If a node could send a vote or confirm an entry
 //     before saving it, it could crash and forget what it promised.
-//  4. Apply what is committed.
+//  4. Apply what is committed, and answer the reads that waited for it.
 func (n *Node) flush() error {
 	if n.err == nil && (n.state != n.saved || n.unsavedAt != 0) {
 		u := Update{State: n.state}
@@ -555,5 +635,6 @@ func (n *Node) flush() error {
 		n.lastApplied++
 		n.cfg.Apply(n.lastApplied, n.log[n.lastApplied-1])
 	}
+	n.finishReads()
 	return nil
 }

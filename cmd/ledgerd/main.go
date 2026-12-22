@@ -1,57 +1,60 @@
-// Command ledgerd serves the ledger over HTTP.
+// Command ledgerd runs one node of the ledger.
 //
-// It has no shutdown procedure. Every acknowledged write is already on disk,
-// so stopping it with a signal is as safe as a crash.
+// It has no shutdown procedure. Every acknowledged write is already on disk, so
+// stopping it with a signal is as safe as a crash.
 package main
 
 import (
-	"errors"
 	"flag"
-	"io/fs"
+	"fmt"
 	"log"
 	"net"
-	"net/http"
-	"os"
-	"path/filepath"
-	"time"
+	"strconv"
+	"strings"
 
-	"raft-ledger/store"
-	"raft-ledger/wal"
+	"raft-ledger/server"
 )
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:8080", "address to listen on")
+	id := flag.Int("id", 1, "this node's ID")
+	peers := flag.String("peers", "1=127.0.0.1:8080", "all nodes, including this one, as id=host:port,...")
 	dataDir := flag.String("data", "data", "directory for the log; created if missing, but its parent must exist")
 	flag.Parse()
 
-	if err := makeDir(*dataDir); err != nil {
-		log.Fatal(err)
-	}
-	st, err := store.Open(wal.OS{}, filepath.Join(*dataDir, "ledger.wal"))
+	members, err := parsePeers(*peers)
 	if err != nil {
 		log.Fatal(err)
 	}
-	accounts, transactions := st.Counts()
-	log.Printf("recovered %d accounts and %d transactions", accounts, transactions)
-
-	listener, err := net.Listen("tcp", *addr)
+	if members[*id] == "" {
+		log.Fatalf("-peers has no address for node %d", *id)
+	}
+	s, err := server.Start(server.Config{ID: *id, Members: members, DataDir: *dataDir})
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("listening on %s", listener.Addr())
-	srv := &http.Server{Handler: (&server{store: st}).handler(), ReadTimeout: 10 * time.Second}
-	go func() { log.Fatal(srv.Serve(listener)) }()
+	log.Printf("node %d listening on %s", *id, members[*id])
 
-	// The store only stops by itself when the log fails. What is on disk is
-	// then unknown, so exit. A restart reads the disk again and finds out.
-	<-st.Stopped()
-	log.Fatalf("stopping: %v", st.Err())
+	// A node only stops by itself when its log fails. What is on disk is then
+	// unknown, so exit. A restart reads the disk again and finds out.
+	<-s.Failed()
+	log.Fatalf("stopping: %v", s.Err())
 }
 
-// makeDir creates a directory and makes its name durable in the parent.
-func makeDir(path string) error {
-	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
+func parsePeers(list string) (map[int]string, error) {
+	members := make(map[int]string)
+	for item := range strings.SplitSeq(list, ",") {
+		idText, addr, _ := strings.Cut(item, "=")
+		id, err := strconv.Atoi(idText)
+		if err != nil || id < 1 {
+			return nil, fmt.Errorf("-peers: %q must look like 1=host:port", item)
+		}
+		if _, _, err := net.SplitHostPort(addr); err != nil {
+			return nil, fmt.Errorf("-peers: node %d: %w", id, err)
+		}
+		if members[id] != "" {
+			return nil, fmt.Errorf("-peers: node %d is listed twice", id)
+		}
+		members[id] = addr
 	}
-	return wal.OS{}.SyncDir(filepath.Dir(filepath.Clean(path)))
+	return members, nil
 }

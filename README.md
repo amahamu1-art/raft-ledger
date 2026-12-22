@@ -8,7 +8,7 @@ A double-entry ledger in Go that must never lose or invent money. The goal is a 
 - [x] 2. Write-ahead log and crash recovery
 - [x] 3a. Raft leader election
 - [x] 3b. Raft log replication and persistence
-- [ ] 3c. Ledger on top of Raft
+- [x] 3c. Ledger on top of Raft
 - [ ] 4. Fault injection and benchmarks
 - [ ] 5. Live dashboard
 

@@ -7,6 +7,8 @@
 package ledger
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -78,74 +80,27 @@ func New() *Ledger {
 // CreateAccount adds an account with a zero balance. Creating the same account
 // again changes nothing and reports replayed.
 func (l *Ledger) CreateAccount(a Account) (replayed bool, err error) {
-	b := l.Begin()
-	replayed, err = b.CreateAccount(a)
-	b.Commit()
-	return replayed, err
-}
-
-// Post applies a transaction fully or not at all. Posting the same transaction
-// again changes nothing and reports replayed.
-func (l *Ledger) Post(tx Transaction) (replayed bool, err error) {
-	b := l.Begin()
-	replayed, err = b.Post(tx)
-	b.Commit()
-	return replayed, err
-}
-
-// Batch collects changes without touching the ledger until Commit. Each call
-// sees the effects of the earlier calls in the same batch. This lets a caller
-// save the changes to disk after checking them but before applying them.
-type Batch struct {
-	ledger *Ledger
-	staged *Ledger // only what this batch adds or changes
-}
-
-// Begin starts a batch. The ledger must not change until the batch is
-// committed or dropped.
-func (l *Ledger) Begin() *Batch {
-	return &Batch{ledger: l, staged: New()}
-}
-
-// Commit applies the whole batch to the ledger. It cannot fail.
-func (b *Batch) Commit() {
-	maps.Copy(b.ledger.accounts, b.staged.accounts)
-	maps.Copy(b.ledger.balances, b.staged.balances)
-	maps.Copy(b.ledger.transactions, b.staged.transactions)
-	b.ledger.journal = append(b.ledger.journal, b.staged.journal...)
-}
-
-// lookup prefers the batch's own value over the ledger's.
-func lookup[V any](staged, committed map[string]V, id string) (V, bool) {
-	if v, ok := staged[id]; ok {
-		return v, true
-	}
-	v, ok := committed[id]
-	return v, ok
-}
-
-// CreateAccount is Ledger.CreateAccount, staged.
-func (b *Batch) CreateAccount(a Account) (replayed bool, err error) {
-	if err := checkID(a.ID); err != nil {
+	if err := a.Validate(); err != nil {
 		return false, err
 	}
-	if old, ok := lookup(b.staged.accounts, b.ledger.accounts, a.ID); ok {
+	if old, ok := l.accounts[a.ID]; ok {
 		if old != a {
 			return false, fmt.Errorf("account %q: %w", a.ID, ErrConflict)
 		}
 		return true, nil
 	}
-	b.staged.accounts[a.ID] = a
-	b.staged.balances[a.ID] = 0
+	l.accounts[a.ID] = a
+	l.balances[a.ID] = 0
 	return false, nil
 }
 
-// Post is Ledger.Post, staged.
-func (b *Batch) Post(tx Transaction) (replayed bool, err error) {
-	if err := checkTransaction(tx); err != nil {
+// Post applies a transaction fully or not at all. Posting the same transaction
+// again changes nothing and reports replayed.
+func (l *Ledger) Post(tx Transaction) (replayed bool, err error) {
+	if err := tx.Validate(); err != nil {
 		return false, err
 	}
-	if old, ok := lookup(b.staged.transactions, b.ledger.transactions, tx.ID); ok {
+	if old, ok := l.transactions[tx.ID]; ok {
 		if !slices.Equal(old.Entries, tx.Entries) {
 			return false, fmt.Errorf("transaction %q: %w", tx.ID, ErrConflict)
 		}
@@ -158,10 +113,10 @@ func (b *Batch) Post(tx Transaction) (replayed bool, err error) {
 	for _, e := range tx.Entries {
 		balance, ok := changed[e.Account]
 		if !ok {
-			balance, ok = lookup(b.staged.balances, b.ledger.balances, e.Account)
-			if !ok {
+			if _, exists := l.accounts[e.Account]; !exists {
 				return false, fmt.Errorf("account %q: %w", e.Account, ErrUnknownAccount)
 			}
+			balance = l.balances[e.Account]
 		}
 		balance, err := applyEntry(balance, e)
 		if err != nil {
@@ -172,16 +127,17 @@ func (b *Batch) Post(tx Transaction) (replayed bool, err error) {
 	// Loop over the entries, not the map, so that the same account is always
 	// named in the error when several are short of money.
 	for _, e := range tx.Entries {
-		account, _ := lookup(b.staged.accounts, b.ledger.accounts, e.Account)
-		if changed[e.Account] < 0 && !account.AllowOverdraft {
+		if changed[e.Account] < 0 && !l.accounts[e.Account].AllowOverdraft {
 			return false, fmt.Errorf("account %q: %w", e.Account, ErrInsufficientFunds)
 		}
 	}
 
 	tx.Entries = slices.Clone(tx.Entries) // the caller may reuse its slice
-	maps.Copy(b.staged.balances, changed)
-	b.staged.transactions[tx.ID] = tx
-	b.staged.journal = append(b.staged.journal, tx)
+	for id, balance := range changed {
+		l.balances[id] = balance
+	}
+	l.transactions[tx.ID] = tx
+	l.journal = append(l.journal, tx)
 	return false, nil
 }
 
@@ -199,12 +155,43 @@ func (l *Ledger) Counts() (accounts, transactions int) {
 	return len(l.accounts), len(l.journal)
 }
 
+// Journal returns every transaction in the order it was applied.
+func (l *Ledger) Journal() []Transaction { return slices.Clone(l.journal) }
+
+// CustomerTotal adds up the accounts that cannot go below zero. Transfers
+// between them never change it, so it shows at a glance that no money was lost.
+func (l *Ledger) CustomerTotal() int64 {
+	var total int64
+	for id, a := range l.accounts {
+		if !a.AllowOverdraft {
+			total += l.balances[id]
+		}
+	}
+	return total
+}
+
+// Digest is a fingerprint of the whole ledger. Two ledgers with the same digest
+// have the same accounts, balances and journal.
+func (l *Ledger) Digest() string {
+	h := sha256.New()
+	for _, id := range slices.Sorted(maps.Keys(l.accounts)) {
+		fmt.Fprintf(h, "%q %t %d\n", id, l.accounts[id].AllowOverdraft, l.balances[id])
+	}
+	for _, tx := range l.journal {
+		fmt.Fprintf(h, "%q\n", tx.ID)
+		for _, e := range tx.Entries {
+			fmt.Fprintf(h, " %q %s %d\n", e.Account, e.Side, e.Amount)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // Check rebuilds every balance from the journal and compares it with the
 // stored one. An error means the ledger is corrupt.
 func (l *Ledger) Check() error {
 	rebuilt := make(map[string]int64)
 	for _, tx := range l.journal {
-		if err := checkTransaction(tx); err != nil {
+		if err := tx.Validate(); err != nil {
 			return fmt.Errorf("journal: %w", err)
 		}
 		for _, e := range tx.Entries {
@@ -238,8 +225,11 @@ func checkID(id string) error {
 	return nil
 }
 
-// checkTransaction runs the checks that do not depend on the ledger's state.
-func checkTransaction(tx Transaction) error {
+// Validate runs the checks that do not depend on the ledger's state.
+func (a Account) Validate() error { return checkID(a.ID) }
+
+// Validate runs the checks that do not depend on the ledger's state.
+func (tx Transaction) Validate() error {
 	if err := checkID(tx.ID); err != nil {
 		return err
 	}
