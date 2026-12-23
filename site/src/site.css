@@ -173,8 +173,11 @@ body { font-variant-numeric: tabular-nums lining-nums; }
 .run li .astryx-button { flex: none; }
 .run .command { font-size: var(--text-lg); color: var(--color-marker); }
 .run li p { margin-top: var(--space-2xs); color: var(--color-muted); }
-.foot > .container { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: var(--space-md); padding-block: var(--space-xl); }
+.foot > .container { display: flex; flex-wrap: wrap; align-items: last baseline; justify-content: space-between; gap: var(--space-md); padding-block: var(--space-xl); }
 .foot p { color: inherit; }
+.foot .foot__name { margin-bottom: var(--space-xs); }
+.foot__code { display: inline-block; padding-block: var(--space-sm); font-weight: 600; }
+.foot a { text-decoration: underline; text-underline-offset: 0.2em; }
 .foot a:active { color: var(--color-marker); }
 .foot .foot__name { font-family: var(--font-display); font-size: var(--text-xl); font-weight: 800; line-height: 1; letter-spacing: var(--tracking-display); }
 

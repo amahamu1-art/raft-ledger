@@ -51,7 +51,15 @@ export function Run() {
       </section>
       <footer className="foot desk">
         <div className="container">
-          <p className="foot__name">raft-ledger</p>
+          <div>
+            <p className="foot__name">raft-ledger</p>
+            <p>
+              Built by Aaryan Mahamuni.{" "}
+              <a className="foot__code" href="https://github.com/amahamu1-art/raft-ledger">
+                See the code on GitHub
+              </a>
+            </p>
+          </div>
           <p>
             Go standard library only. Raft follows{" "}
             <a href="https://raft.github.io/raft.pdf">the paper by Ongaro and Ousterhout</a>.
