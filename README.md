@@ -145,9 +145,15 @@ Apple M4, internal SSD (AP0256Z), macOS 26.6.2, Go 1.27.5, commit `fa85a94`. All
 | 5 | 16 | 309 | 51.6 | 66.4 | 75.9 | 3% |
 | 5 | 64 | 1,106 | 56.6 | 77.6 | 98.6 | 5% |
 
+![Transactions per second with 64 clients: 7,509 on 1 node, 1,342 on 3 nodes and 1,106 on 5 nodes](docs/cost-of-copies.png)
+
 **The disk is the limit.** The processor is almost idle, and one fsync takes about 4 ms. With one fsync per transaction instead of group commit, 5 nodes and 64 clients drop from 1,106 to 86 transactions per second. On macOS, Go's `Sync` also flushes the drive's own cache, which is slower than on many Linux systems.
 
+![With 5 nodes and 64 clients, sharing disk syncs gives 1,106 transactions per second, against 86 with one sync per payment](docs/group-commit.png)
+
 **Leader killed, 5 nodes, 30 trials:** writes were back after 608 ms (p50), 767 ms (p95) and 914 ms (longest). Most of this is the election timeout, chosen at random between 500 and 1,000 ms.
+
+![Time until writes are back for each of 30 leader kills: median 608 ms, longest 914 ms](docs/leader-killed.png)
 
 ```bash
 go run ./cmd/bench -duration 3s
