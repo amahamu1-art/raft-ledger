@@ -41,7 +41,15 @@ A debit lowers a balance and a credit raises it. Amounts are whole numbers of th
 ./build-web.sh serve     # build it and open http://127.0.0.1:8081
 ```
 
-The built files are committed, so a host such as Vercel only has to serve them. Run `./build-web.sh` again after changing the Go code or the page.
+The built files are committed. Run `./build-web.sh` again after changing the Go code or the page.
+
+## Website
+
+The project's website, [raft-ledger.vercel.app](https://raft-ledger.vercel.app), is in `site/`. It copies the demo from `web/`, so Vercel builds it without Go. To run it locally you need Node 22.13 or later:
+
+```bash
+cd site && npm ci && npm run dev     # open http://localhost:5173
+```
 
 ## Architecture
 
