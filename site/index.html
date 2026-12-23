@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>raft-ledger: five servers keep one set of books</title>
+    <meta name="description" content="A double-entry ledger in Go, kept by five servers with Raft written from scratch. Crash a live cluster in your browser and check the total." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script>
+      try {
+        const mode = localStorage.getItem("mode");
+        if (mode === "light" || mode === "dark") document.documentElement.dataset.mode = mode;
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div id="root"><!--app--></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

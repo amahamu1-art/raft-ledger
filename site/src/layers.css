@@ -1,0 +1,2 @@
+/* The page's base rules win over the Astryx reset, and lose to its components. */
+@layer reset, page-base, astryx-base, astryx-theme;
